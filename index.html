@@ -30,9 +30,7 @@ textarea{width:100%;height:160px;font:14px monospace;margin-top:12px}
 <div id="eq" hidden><svg id="sv" role="group" aria-label="Equalizer bands"></svg><p id="note" aria-live="polite"></p><p id="kind" hidden>On these headphones each point changes everything below its frequency. The far left point is the bass control.</p>
 <div class="row"><button id="on">Equalizer on</button><button id="undo">Undo</button><button id="flat">Reset</button></div></div>
 </div></header>
-<main><div class="w"><div id="more" hidden><section id="nc"><h2>Noise control</h2><p id="nt" aria-live="polite"></p>
-<div class="row" id="nb"></div><div class="row" style="margin-top:12px"><button id="learn">Set up noise control</button></div>
-<details id="names" hidden style="margin-top:12px"><summary style="min-height:44px;padding-block:10px">Change the button names</summary><div id="nn"></div></details></section><section id="test"><h2>Can you hear it working?</h2><p id="tt">Play a song you know, then start the test. The sound switches between very dull and very thin, so a working equalizer is obvious.</p>
+<main><div class="w"><div id="more" hidden><section id="test"><h2>Can you hear it working?</h2><p id="tt">Play a song you know, then start the test. The sound switches between very dull and very thin, so a working equalizer is obvious.</p>
 <div class="row"><button id="go">Start sound test</button><button id="yes" hidden>Yes, I heard it</button><button id="no" hidden>No difference</button></div></section>
 <div id="ctl"><h2>Presets</h2><div class="row" id="ps"></div>
 <div class="row" style="margin-top:12px"><button id="str">Strong presets</button></div><p class="dim" style="margin-top:8px">Strong presets can play quieter overall. Turn the volume up a little if you need to.</p>
@@ -70,7 +68,7 @@ async function load(name){
   sel=(await ask(5,2))[0]??0}catch(e){if(e instanceof Refused&&e.code<2)throw Error("These headphones connected, but their software doesn't offer an adjustable equalizer. Ask the factory to turn on the user EQ (Music Processing).");throw e}
  const p=await ask(5,1).catch(()=>[0]);fac=[...p.slice(1,1+p[0])].filter(x=>x&&x!==63);
  live=sel;failed=false;lo=-12;hi=12;stage=0;sent=bands.map(b=>b.g);hist=[];show('go');$('title').textContent=name;$('start').hidden=true;for(const i of['eq','more','leave'])$(i).hidden=false;$('fac').hidden=!fac.length;
- note(demo?"Demo only. This doesn't change any sound.":'Drag a point up to boost, down to cut.');$('kind').hidden=!shelf;draw();ncLoad(run).catch(()=>{})}
+ note(demo?"Demo only. This doesn't change any sound.":'Drag a point up to boost, down to cut.');$('kind').hidden=!shelf;draw()}
 function stop(text){run++;const d=dev;dev=cmd=null;queued=null;demo=false;pend?.no(Error('The headphones disconnected.'));try{d?.gatt?.disconnect()}catch{}
  $('title').textContent='Headphone EQ';$('start').hidden=false;for(const i of['eq','more','leave'])$(i).hidden=true;$('msg').textContent=text;$('find').disabled=false}
 const limit=(p,ms,t)=>Promise.race([p,sleep(ms).then(()=>{throw Error(t)})]);
@@ -87,44 +85,9 @@ $('find').onclick=async()=>{
  catch(e){if(me===run)stop(e.name==='NotFoundError'?'No headphones chosen. Make sure they are on, and that this browser is allowed to use Bluetooth and nearby devices, then try again.':e.message)}};
 
 // Pretend headphones for the demo
-$('demo').onclick=()=>{run++;demo=true;const g=Array(10).fill(0);let s=0,a=0;
- cmd={writeValue:async m=>{const id=m[3]&127,f=m[2]>>1,d=m.slice(4);let r=[];if(f===8){if(id===2)r=[3,0,0,0];if(id===4)a={1:0,2:1,4:2}[d[0]]??a;if(id===3)r=[a,1,0,0];if(id<2)return setTimeout(()=>got(pack(f,id,[1],3)),15)}if(f===5){if(id===1)r=[4,0,1,2,63];if(id===2)r=[s];if(id===3)s=d[0];if(id===4)r=[10];if(id===5)r=[0,9,...F.flatMap((q,i)=>{const v=g[i]*60&65535;return[q>>8,q&255,16,0,13,v>>8,v&255]})];if(id===6){const v=d[2]<<8|d[3];g[d[0]]=(v>32767?v-65536:v)/60}}setTimeout(()=>got(pack(f,id,r,2)),15)}};
+$('demo').onclick=()=>{run++;demo=true;const g=Array(10).fill(0);let s=0;
+ cmd={writeValue:async m=>{const id=m[3]&127,f=m[2]>>1,d=m.slice(4);let r=[];if(f===5){if(id===1)r=[4,0,1,2,63];if(id===2)r=[s];if(id===3)s=d[0];if(id===4)r=[10];if(id===5)r=[0,9,...F.flatMap((q,i)=>{const v=g[i]*60&65535;return[q>>8,q&255,16,0,13,v>>8,v&255]})];if(id===6){const v=d[2]<<8|d[3];g[d[0]]=(v>32767?v-65536:v)/60}}setTimeout(()=>got(pack(f,id,r,2)),15)}};
  load('Demo headphones').catch(e=>stop(e.message))};
-
-// Noise control (Qualcomm "audio curation", feature 8). Brands number the modes differently, so each setting is tried once and read back.
-let nc=null,ncBusy=false;const NAMES=['Off','Noise cancelling','Transparency','Wind reduction','Mode 1','Mode 2','Mode 3','Mode 4','Mode 5','Mode 6','Hide'],nsay=t=>$('nt').textContent=t;
-const ncMode=async()=>[...await ask(8,3)],ncState=async()=>(await ask(8,0,[0]))[1];
-const ncKey=()=>'heqNc:'+$('title').textContent;
-async function ncLoad(me){nc=null;ncDraw();nsay('Checking noise control…');
- const count=await ask(8,2).catch(()=>null);if(me!==run)return;const now=await ncMode().catch(()=>null);if(me!==run)return;const st=await ncState().catch(()=>undefined);if(me!==run)return;
- if(!now?.length)return nsay("These headphones didn't answer the noise control questions. Copy the report so we can see why.");
- nc={n:Math.min(8,Math.max(4,count?.[0]||0)),now,st:st===0||st===1?st:undefined,list:[]};
- try{const a=JSON.parse(localStorage[ncKey()]);if(Array.isArray(a))nc.list=a}catch{}
- nsay(nc.list.length?'Tap a mode to switch.':'Your headphones have noise control. Tap the button below once so the app can learn its modes. It takes about 20 seconds, so keep the volume low.');ncDraw()}
-const ncIs=m=>m.v===null?nc.st===0:nc.st!==0&&m.read===nc.now[0];
-// v is the setting to send; null means switch noise control off altogether
-async function ncSet(v){const quiet=e=>{if(e instanceof Refused||!cmd)throw e}; // some headphones switch without answering
- if(v===null)await ask(8,1,[0,0]).catch(quiet);else{if(nc.st===0)await ask(8,1,[0,1]).catch(quiet);await ask(8,4,[v]).catch(quiet)}
- await sleep(window.ncWait||1500);for(let i=0;;i++)try{const m=await ncMode();if(nc.st!==undefined)nc.st=await ncState();nc.now=m;return}catch(e){if(i===2||!cmd)throw e}}
-async function ncRun(f){if(ncBusy||!nc)return;ncBusy=true;ncDraw();const me=run;try{await f(me)}catch(e){if(me===run)nsay(e.message)}finally{ncBusy=false;if(me===run)ncDraw()}}
-const ncPick=m=>ncRun(async()=>{nsay('Switching…');await ncSet(m.v);nsay(ncIs(m)?m.name+' is on.':"The headphones didn't switch. Try setting up noise control again.")});
-$('learn').onclick=()=>ncRun(async me=>{const was=nc.now[0],wasOff=nc.st===0,found=[],tries=[...Array(nc.n).keys()].map(i=>i+1);if(nc.st!==undefined)tries.push(null);
- for(const[i,v]of tries.entries()){nsay(`Trying setting ${i+1} of ${tries.length}…`);
-  try{const before=nc.now[0];await ncSet(v);if(me!==run)return;const[read,type]=nc.now;
-   if(v===null){if(nc.st===0)found.push({v,read:-1,type:0})}
-   else if(!found.some(m=>m.read===read)&&(read!==before||!i&&read===was))found.push({v,read,type})}
-  catch(e){if(me!==run||!(e instanceof Refused))throw e}}
- const types=new Set(found.filter(m=>m.v!==null).map(m=>m.type)).size>1,zero=found.some(m=>m.read===0);let k=0;
- for(const m of found){k++;m.name=m.v===null||m.read===0?'Off':types&&(m.type===2||m.type===4)?'Transparency':types&&(m.type===1||m.type===3)?'Noise cancelling':zero&&!types&&m.read===1?'Noise cancelling':zero&&!types&&m.read===2?'Transparency':'Mode '+Math.min(k,6)}
- for(const m of[...found].reverse())if(found.filter(x=>x.name===m.name).length>1&&m.v!==null)m.name='Mode '+Math.min(found.indexOf(m)+1,6);
- if(found.length<2)return nsay("The headphones didn't switch modes for the app. Copy the report so we can see why.");
- nc.list=found;try{localStorage[ncKey()]=JSON.stringify(found)}catch{}say('Noise modes: '+JSON.stringify(found));
- const back=found.find(m=>wasOff?m.v===null:m.read===was);if(back)await ncSet(back.v);
- nsay('Found '+found.length+' modes. Try each one, and change a name below if it is wrong.')});
-function ncDraw(){const l=nc?.list||[];$('learn').hidden=!nc;$('learn').disabled=ncBusy;$('learn').textContent=l.length?'Set up again':'Set up noise control';$('names').hidden=!l.length;
- $('nb').replaceChildren(...l.filter(m=>m.name!=='Hide').map(m=>{const b=btn(m.name,ncIs(m),()=>ncPick(m));b.disabled=ncBusy;return b}));
- $('nn').replaceChildren(...l.map((m,i)=>{const w=document.createElement('label'),e=document.createElement('select');w.style.display='block';w.append('Button '+(i+1),e);for(const n of NAMES)e.add(new Option(n,n,false,n===m.name));e.onchange=()=>{m.name=e.value;try{localStorage[ncKey()]=JSON.stringify(l)}catch{}ncDraw()};return w}))}
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&nc&&cmd&&!ncBusy)ncRun(async()=>{nc.now=await ncMode()})});
 
 const note=t=>$('note').textContent=t;
 // Only the newest change waits while one is on its way. One band per message: some headphones ignore the rest of a longer one.
