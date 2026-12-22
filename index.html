@@ -30,14 +30,15 @@ textarea{width:100%;height:160px;font:14px monospace;margin-top:12px}
 <div id="eq" hidden><svg id="sv" role="group" aria-label="Equalizer bands"></svg><p id="note" aria-live="polite"></p><p id="kind" hidden>On these headphones each point changes everything below its frequency. The far left point is the bass control.</p>
 <div class="row"><button id="on">Equalizer on</button><button id="undo">Undo</button><button id="flat">Reset</button></div></div>
 </div></header>
-<main><div class="w"><div id="more" hidden><section id="test"><h2>Can you hear it working?</h2><p id="tt">Play a song you know, then start the test. The sound switches between very dull and very thin, so a working equalizer is obvious.</p>
+<main><div class="w"><div id="more" hidden><section><h2>Is the headphones' equalizer running?</h2><p id="est" aria-live="polite" style="font-weight:600"></p><p class="dim">This only reads from the headphones. Check it while music is playing.</p>
+<div class="row"><button id="chk">Check again</button></div></section><section id="test"><h2>Can you hear it working?</h2><p id="tt">Play a song you know, then start the test. The sound switches between very dull and very thin, so a working equalizer is obvious.</p>
 <div class="row"><button id="go">Start sound test</button><button id="yes" hidden>Yes, I heard it</button><button id="no" hidden>No difference</button></div></section>
 <div id="ctl"><h2>Presets</h2><div class="row" id="ps"></div>
 <div class="row" style="margin-top:12px"><button id="str">Strong presets</button></div><p class="dim" style="margin-top:8px">Strong presets can play quieter overall. Turn the volume up a little if you need to.</p>
 <h2>My presets</h2><div class="row" id="mine" style="margin-bottom:12px"></div>
 <div class="row"><input id="pn" maxlength="30" placeholder="Preset name" aria-label="Preset name"><button id="save">Save current</button></div>
 <div id="fac" hidden><h2>Built into the headphones</h2><div class="row" id="fp"></div></div></div></div>
-<h2>Something not working?</h2><p class="dim">The report lists what the headphones answered, including their name.</p>
+<p class="dim" style="margin-top:24px">Version 7. No noise control.</p><h2>Something not working?</h2><p class="dim">The report lists what the headphones answered, including their name.</p>
 <div class="row"><button id="rep">Copy report</button><button id="leave" hidden>Disconnect controls</button></div><textarea id="out" readonly hidden aria-label="Report"></textarea></div></main>
 <script>{
 const $=i=>document.getElementById(i),U=n=>`0000110${n}-d102-11e1-9b23-00025b00a5a5`,F=[31,62,125,250,500,1000,2000,4000,8000,16000];
@@ -60,11 +61,14 @@ async function ask(f,id,data=[]){
  return answer}
 function got(b){say('< '+hex(b));if(b.length<4||!pend)return;const w=b[2]<<8|b[3];if(b[0]||b[1]!==0x1D||w>>9!==pend.f||(w&127)!==pend.id)return;const k=w>>7&3;if(k===2)pend.ok(b.slice(4));if(k===3)pend.no(new Refused(b[4]??255))}
 
+// Reads whether the equalizer is part of the sound right now. Changes nothing.
+async function check(){let t;try{const v=(await ask(5,0))[0];t=v===1?'Yes. The headphones say it is running.':v===0?'No. The headphones say it is not running right now.':'Unclear. The headphones answered '+v+'.'}catch(e){t=e instanceof Refused?`Unknown. The headphones refused the question (code ${e.code}).`:'Unknown. The headphones did not answer.'}say('Equalizer running? '+t);$('est').textContent=t}
+$('chk').onclick=async()=>{$('chk').disabled=true;$('est').textContent='Checking…';await check();$('chk').disabled=false};
 async function load(name){
  for(const id of[0,1])await ask(0,id).catch(()=>{}); // only for the report
  try{const n=(await ask(5,4))[0];if(!n)throw new Refused(0);const d=await ask(5,5,[0,n-1]);if(d.length<2+n*7)throw new Refused(0);
   bands=Array.from({length:n},(_,i)=>{const o=2+i*7,g=d[o+5]<<8|d[o+6];return{f:d[o]<<8|d[o+1],q:(d[o+2]<<8|d[o+3])/4096,t:d[o+4],g:(g>32767?g-65536:g)/60}});
-  say('Bands: '+bands.map(b=>`${b.f} Hz type ${b.t} Q ${b.q.toFixed(4)} ${b.g} dB`).join(', '));shelf=bands.every(b=>b.t===4);await ask(5,0).catch(()=>{});
+  say('Bands: '+bands.map(b=>`${b.f} Hz type ${b.t} Q ${b.q.toFixed(4)} ${b.g} dB`).join(', '));shelf=bands.every(b=>b.t===4);await check();
   sel=(await ask(5,2))[0]??0}catch(e){if(e instanceof Refused&&e.code<2)throw Error("These headphones connected, but their software doesn't offer an adjustable equalizer. Ask the factory to turn on the user EQ (Music Processing).");throw e}
  const p=await ask(5,1).catch(()=>[0]);fac=[...p.slice(1,1+p[0])].filter(x=>x&&x!==63);
  live=sel;failed=false;lo=-12;hi=12;stage=0;sent=bands.map(b=>b.g);hist=[];show('go');$('title').textContent=name;$('start').hidden=true;for(const i of['eq','more','leave'])$(i).hidden=false;$('fac').hidden=!fac.length;
@@ -86,7 +90,7 @@ $('find').onclick=async()=>{
 
 // Pretend headphones for the demo
 $('demo').onclick=()=>{run++;demo=true;const g=Array(10).fill(0);let s=0;
- cmd={writeValue:async m=>{const id=m[3]&127,f=m[2]>>1,d=m.slice(4);let r=[];if(f===5){if(id===1)r=[4,0,1,2,63];if(id===2)r=[s];if(id===3)s=d[0];if(id===4)r=[10];if(id===5)r=[0,9,...F.flatMap((q,i)=>{const v=g[i]*60&65535;return[q>>8,q&255,16,0,13,v>>8,v&255]})];if(id===6){const v=d[2]<<8|d[3];g[d[0]]=(v>32767?v-65536:v)/60}}setTimeout(()=>got(pack(f,id,r,2)),15)}};
+ cmd={writeValue:async m=>{const id=m[3]&127,f=m[2]>>1,d=m.slice(4);let r=[];if(f===5){if(id===0)r=[1];if(id===1)r=[4,0,1,2,63];if(id===2)r=[s];if(id===3)s=d[0];if(id===4)r=[10];if(id===5)r=[0,9,...F.flatMap((q,i)=>{const v=g[i]*60&65535;return[q>>8,q&255,16,0,13,v>>8,v&255]})];if(id===6){const v=d[2]<<8|d[3];g[d[0]]=(v>32767?v-65536:v)/60}}setTimeout(()=>got(pack(f,id,r,2)),15)}};
  load('Demo headphones').catch(e=>stop(e.message))};
 
 const note=t=>$('note').textContent=t;
