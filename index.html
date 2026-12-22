@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Headphone EQ</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--ink:#10163f;--dim:#525a85;--line:#c9cee8;--field:#1d3be0}
+@media(prefers-color-scheme:dark){:root{--bg:#0c1030;--ink:#eef0ff;--dim:#a9b1e0;--line:#363d73;--field:#1a2fae}}
+#off{background:#ffe14a;color:#10163f;padding:14px 16px;border-radius:14px;font-weight:600}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+.w{max-width:760px;margin:auto;padding:20px 16px}
+header{background:var(--field);color:#fff}
+h1{font-size:30px;line-height:1.1;margin:0 0 12px}h2{font-size:20px;margin:24px 0 12px}p{margin:0 0 12px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button{font:600 15px system-ui,sans-serif;min-height:44px;padding:8px 16px;border-radius:22px;border:1.5px solid currentColor;background:none;color:inherit}
+button:disabled{opacity:.45}button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+header button[aria-pressed=true]{background:#fff;color:#1a2fae;border-color:#fff}
+#find{background:#ffe14a;color:#10163f;border-color:#ffe14a;min-height:52px;border-radius:26px;padding-inline:24px;font-size:17px}
+:focus-visible{outline:3px solid #ffe14a;outline-offset:2px}main :focus-visible{outline-color:#3d5bff}
+svg{display:block;width:100%;height:300px}svg text{fill:#fff;font:13px system-ui,sans-serif}
+.h{touch-action:none;cursor:ns-resize;outline:none}.h:focus-visible circle{stroke:#fff;stroke-width:5}
+#pn{font:16px system-ui,sans-serif;min-height:44px;padding:8px 14px;border-radius:12px;border:1.5px solid var(--line);background:none;color:inherit;flex:1 1 150px}
+textarea{width:100%;height:160px;font:14px monospace;margin-top:12px}
+.dim{color:var(--dim);font-size:14px}
+</style></head><body>
+<header><div class="w"><h1 id="title">Headphone EQ</h1>
+<p id="off">This is only a preview, so the buttons can't work here. On Android, open this file in Chrome. On iPhone, it needs a web address opened in the Bluefy browser.</p>
+<div id="start"><p id="msg">Connect your headphones in your phone's Bluetooth settings and play some music quietly. Then find them here.</p>
+<div class="row"><button id="find">Find my headphones</button><button id="demo">Try the demo</button></div></div>
+<div id="eq" hidden><svg id="sv" role="group" aria-label="Equalizer bands"></svg><p id="note" aria-live="polite"></p>
+<div class="row"><button id="on">Equalizer on</button><button id="undo">Undo</button><button id="flat">Reset</button></div></div>
+</div></header>
+<main><div class="w"><div id="more" hidden><h2>Presets</h2><div class="row" id="ps"></div>
+<h2>My presets</h2><div class="row" id="mine" style="margin-bottom:12px"></div>
+<div class="row"><input id="pn" maxlength="30" placeholder="Preset name" aria-label="Preset name"><button id="save">Save current</button></div>
+<div id="fac" hidden><h2>Built into the headphones</h2><div class="row" id="fp"></div></div></div>
+<h2>Something not working?</h2><p class="dim">The report lists what the headphones answered, including their name.</p>
+<div class="row"><button id="rep">Copy report</button><button id="leave" hidden>Disconnect controls</button></div><textarea id="out" readonly hidden aria-label="Report"></textarea></div></main>
+<script>{
+const $=i=>document.getElementById(i),U=n=>`0000110${n}-d102-11e1-9b23-00025b00a5a5`,F=[31,62,125,250,500,1000,2000,4000,8000,16000];
+const P={Flat:[0,0,0,0,0,0,0,0,0,0],Warm:[2,3,2.5,1.5,0,-.5,-1,-1.5,-1,-1],Bass:[6,5.5,4,1.5,0,0,0,0,.5,1],Vocal:[-3,-2,-1,0,1.5,3,3.5,2.5,0,-1],Podcast:[-8,-5,-1,1,1,2.5,3.5,2,-1,-4],Bright:[0,0,0,-1,-1,0,1.5,3,4,4],Lively:[4,3.5,1.5,-1,-2,-1,1,2.5,3.5,4],Night:[-6,-4,-2,0,1,1.5,1,0,-2,-3]};
+const log=[],hex=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join(' '),say=t=>log.push(t)>400&&log.shift(),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const clamp=v=>Math.max(-12,Math.min(12,v)),half=v=>Math.round(clamp(v)*2)/2;
+let mine={};try{mine=JSON.parse(localStorage.heq||'{}')}catch{}
+let dev,cmd,pend,demo=false,bands=[],sel=0,fac=[],sent=[],hist=[],queued=null,busy=false,run=0;
+
+// Qualcomm GAIA v3 message: vendor 001D, then feature (7 bits) | kind (2) | id (7), then data. Kind 2 is an answer, 3 a refusal.
+const pack=(f,id,data=[],kind=0)=>{const w=f<<9|kind<<7|id;return Uint8Array.from([0,0x1D,w>>8,w&255,...data])};
+class Refused extends Error{constructor(c){super(c===6?"The headphones can't change the equalizer right now. Start some music, then try again.":`The headphones refused the change (code ${c}).`);this.code=c}}
+async function ask(f,id,data=[]){
+ while(pend)await sleep(10);if(!cmd)throw Error('The headphones disconnected.');
+ const m=pack(f,id,data);say('> '+hex(m));
+ const answer=new Promise((ok,no)=>{const p=pend={f,id,ok:v=>{end();ok(v)},no:e=>{end();no(e)}},t=setTimeout(()=>{say('  no reply');p.no(Error("The headphones didn't answer."))},2500),end=()=>{clearTimeout(t);if(pend===p)pend=null}});
+ answer.catch(()=>{});
+ try{await(cmd.properties?.write===false?cmd.writeValueWithoutResponse(m):(cmd.writeValueWithResponse||cmd.writeValue).call(cmd,m))}catch(e){say('  write failed: '+e.message);pend?.no(Error("The headphones didn't accept the message."))}
+ return answer}
+function got(b){say('< '+hex(b));if(b.length<4||!pend)return;const w=b[2]<<8|b[3];if(b[0]||b[1]!==0x1D||w>>9!==pend.f||(w&127)!==pend.id)return;const k=w>>7&3;if(k===2)pend.ok(b.slice(4));if(k===3)pend.no(new Refused(b[4]??255))}
+
+async function load(name){
+ for(const id of[0,1])await ask(0,id).catch(()=>{}); // only for the report
+ try{const n=(await ask(5,4))[0];if(!n)throw new Refused(0);const d=await ask(5,5,[0,n-1]);if(d.length<2+n*7)throw new Refused(0);
+  bands=Array.from({length:n},(_,i)=>{const o=2+i*7,g=d[o+5]<<8|d[o+6];return{f:d[o]<<8|d[o+1],g:(g>32767?g-65536:g)/60}});
+  sel=(await ask(5,2))[0]??0}catch(e){if(e instanceof Refused&&e.code<2)throw Error("These headphones connected, but their software doesn't offer an adjustable equalizer. Ask the factory to turn on the user EQ (Music Processing).");throw e}
+ const p=await ask(5,1).catch(()=>[0]);fac=[...p.slice(1,1+p[0])].filter(x=>x&&x!==63);
+ live=sel;failed=false;sent=bands.map(b=>b.g);hist=[];$('title').textContent=name;$('start').hidden=true;for(const i of['eq','more','leave'])$(i).hidden=false;$('fac').hidden=!fac.length;
+ note(demo?"Demo only. This doesn't change any sound.":'Drag a point up to boost, down to cut.');draw()}
+function stop(text){run++;const d=dev;dev=cmd=null;queued=null;demo=false;pend?.no(Error('The headphones disconnected.'));try{d?.gatt?.disconnect()}catch{}
+ $('title').textContent='Headphone EQ';$('start').hidden=false;for(const i of['eq','more','leave'])$(i).hidden=true;$('msg').textContent=text;$('find').disabled=false}
+const limit=(p,ms,t)=>Promise.race([p,sleep(ms).then(()=>{throw Error(t)})]);
+$('find').onclick=async()=>{
+ if(!navigator.bluetooth)return $('msg').textContent=/Android/.test(navigator.userAgent)?"Bluetooth isn't available here. Open this page in Chrome. If you already are, it needs a web address (https) instead of a file.":"This browser can't use Bluetooth. On iPhone, install the free Bluefy browser from the App Store and open this page's web address in it.";
+ $('find').disabled=true;const me=++run;
+ try{const d=dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[U(0)]});
+  $('msg').textContent='Connecting to '+(d.name||'your headphones')+'…';say('Device: '+(d.name||'unnamed'));
+  d.addEventListener('gattserverdisconnected',()=>{if(dev===d){say('Disconnected');stop('The headphones disconnected. Turn them on, then find them again.')}});
+  const g=await limit(d.gatt.connect(),20000,"The headphones didn't connect in time. Keep them on and close, then try again.");say('Connected');
+  let s;try{s=await g.getPrimaryService(U(0))}catch(e){say('No control service: '+e.message);throw Error('Connected, but the Qualcomm control channel is off or renamed. Copy the report below for the factory.')}
+  const r=await s.getCharacteristic(U(2)),c=await s.getCharacteristic(U(1));r.addEventListener('characteristicvaluechanged',e=>{const v=e.target.value;got(new Uint8Array(v.buffer,v.byteOffset,v.byteLength))});await r.startNotifications();
+  if(me!==run)return;cmd=c;await load(d.name||'My headphones')}
+ catch(e){if(me===run)stop(e.name==='NotFoundError'?'No headphones chosen. Make sure they are on, and that this browser is allowed to use Bluetooth and nearby devices, then try again.':e.message)}};
+
+// Pretend headphones for the demo
+$('demo').onclick=()=>{run++;demo=true;const g=Array(10).fill(0);let s=0;
+ cmd={writeValue:async m=>{const id=m[3]&127,f=m[2]>>1,d=m.slice(4);let r=[];if(f===5){if(id===1)r=[4,0,1,2,63];if(id===2)r=[s];if(id===3)s=d[0];if(id===4)r=[10];if(id===5)r=[0,9,...F.flatMap((q,i)=>{const v=g[i]*60&65535;return[q>>8,q&255,16,0,13,v>>8,v&255]})];if(id===6){const v=d[2]<<8|d[3];g[d[0]]=(v>32767?v-65536:v)/60}}setTimeout(()=>got(pack(f,id,r,2)),15)}};
+ load('Demo headphones').catch(e=>stop(e.message))};
+
+const note=t=>$('note').textContent=t;
+// Only the newest change waits while one is on its way. One band per message: some headphones ignore the rest of a longer one.
+async function send(c){queued=c;if(busy)return;busy=true;const me=run;
+ while(queued&&me===run){const c=queued;queued=null;
+  try{if(c.preset!==undefined){await ask(5,3,[c.preset]);live=c.preset}
+   else{if(live!==63){await ask(5,3,[63]);live=63;sent=[]}
+    for(let i=0;i<c.length;i++)if(sent[i]!==c[i]){sent[i]=null;const v=Math.round(c[i]*60)&65535;await ask(5,6,[i,i,v>>8,v&255]);sent[i]=c[i]}}
+   if(failed){failed=false;note('Sent to the headphones.')}}
+  catch(e){if(me===run){failed=true;note(e.message);if(!queued){sel=live;draw()}}}}
+ busy=false}
+let live=0,failed=false;
+const gains=()=>bands.map(b=>b.g),keep=()=>{const g=gains();if(JSON.stringify(hist.at(-1))!==JSON.stringify(g))hist.push(g);if(hist.length>50)hist.shift()};
+function put(g){g.forEach((v,i)=>{if(bands[i])bands[i].g=v});sel=63;send(gains());draw()}
+const fit=p=>{const f=p.f||F,g=p.g||p;return bands.map(b=>{const j=f.findIndex(x=>x>=b.f);if(j<0)return g.at(-1);if(!j||f[j]===b.f)return g[j];const t=Math.log2(b.f/f[j-1])/Math.log2(f[j]/f[j-1]);return half(g[j-1]*(1-t)+g[j]*t)})};
+const lab=f=>f<1000?f+'':+(f/1000).toFixed(1)+'k',sg=v=>(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(1),sv=$('sv');let W=0,drag=null;
+const H=300,Y=g=>16+(H-60)*(12-g)/24,X=i=>W*(i+.5)/bands.length;
+function draw(){W=sv.clientWidth;if(!W||!bands.length)return;const n=bands.length;
+ if(sv.dataset.n!=n){sv.dataset.n=n;sv.innerHTML='<g id="gr"></g><path id="ln" fill="none" stroke="#fff" stroke-width="3"/>'+bands.map(()=>'<g class="h" tabindex="0" role="slider" aria-valuemin="-12" aria-valuemax="12"><rect y="-24" height="48" fill="transparent"/><circle r="11" fill="#ffe14a" stroke="#10163f" stroke-width="2"/></g>').join('');sv.querySelectorAll('.h').forEach(wire)}
+ $('gr').innerHTML=[12,6,0,-6,-12].map(d=>`<line x1="0" x2="${W}" y1="${Y(d)}" y2="${Y(d)}" stroke="#fff" stroke-opacity="${d?.22:.6}"/>`).join('')+bands.map((b,i)=>`<text x="${X(i)}" y="${H-6}" text-anchor="middle">${lab(b.f)}</text>`).join('');
+ $('ln').setAttribute('d',bands.map((b,i)=>{const x=X(i),y=Y(b.g);if(!i)return`M${x} ${y}`;const a=X(i-1),m=(a+x)/2;return`C${m} ${Y(bands[i-1].g)} ${m} ${y} ${x} ${y}`}).join(''));
+ sv.querySelectorAll('.h').forEach((h,i)=>{const b=bands[i],c=W/n;h.setAttribute('transform',`translate(${X(i)} ${Y(b.g)})`);h.firstChild.setAttribute('width',c);h.firstChild.setAttribute('x',-c/2);h.setAttribute('aria-label',b.f+' hertz');h.setAttribute('aria-valuenow',b.g);h.setAttribute('aria-valuetext',sg(b.g)+' dB')});
+ sv.style.opacity=sel===63?1:.5;$('on').setAttribute('aria-pressed',sel!==0);$('on').textContent=sel?'Equalizer on':'Equalizer off';$('undo').disabled=!hist.length;
+ chips($('ps'),P);chips($('mine'),mine,true);$('fp').replaceChildren(...fac.map((id,i)=>btn('Preset '+(i+1),sel===id,()=>pick(id))))}
+const btn=(t,on,f)=>{const b=document.createElement('button');b.textContent=t;b.setAttribute('aria-pressed',on);b.onclick=f;return b};
+const pick=id=>{sel=id;send({preset:id});draw()},store=()=>{try{localStorage.heq=JSON.stringify(mine)}catch{}};
+function chips(el,o,del){el.replaceChildren(...Object.keys(o).flatMap(k=>{const g=fit(o[k]),a=btn(k,sel===63&&g.every((v,i)=>v===bands[i].g),()=>{keep();put(g)});if(!del)return[a];const x=document.createElement('button');x.textContent='Delete '+k;x.onclick=()=>{delete mine[k];store();draw()};return[a,x]}))}
+function setB(i,v){v=half(v);if(v===bands[i].g&&sel===63)return;const g=gains();g[i]=v;if(!demo&&!failed)note(`${lab(bands[i].f)} Hz: ${sg(v)} dB`);put(g)}
+function wire(h,i){h.onpointerdown=e=>{keep();drag={y:e.clientY,g:bands[i].g};h.setPointerCapture(e.pointerId)};h.onpointermove=e=>{if(drag)setB(i,drag.g-(e.clientY-drag.y)*24/(H-60))};h.onpointerup=h.onpointercancel=()=>drag=null;
+ h.onkeydown=e=>{const d={ArrowUp:.5,ArrowRight:.5,ArrowDown:-.5,ArrowLeft:-.5}[e.key];if(d){e.preventDefault();keep();setB(i,bands[i].g+d)}}}
+$('on').onclick=()=>sel?pick(0):put(gains());$('undo').onclick=()=>{const g=hist.pop();if(g)put(g)};$('flat').onclick=()=>{keep();put(bands.map(()=>0))};
+$('save').onclick=()=>{const n=$('pn').value.trim();if(!n)return $('pn').focus();mine[n]={f:bands.map(b=>b.f),g:gains()};$('pn').value='';store();draw()};
+$('leave').onclick=()=>stop('Controls disconnected. Your headphones keep playing.');
+$('rep').onclick=async()=>{const t='Headphone EQ report\n'+(log.join('\n')||'Nothing yet. Find your headphones first.');$('out').value=t;$('out').hidden=false;try{await navigator.clipboard.writeText(t);$('rep').textContent='Report copied'}catch{$('out').select()}setTimeout(()=>$('rep').textContent='Copy report',2000)};
+const ro=new ResizeObserver(draw);ro.observe(sv);$('off').hidden=true;
+}</script></body></html>
