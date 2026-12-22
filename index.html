@@ -29,10 +29,13 @@ textarea{width:100%;height:160px;font:14px monospace;margin-top:12px}
 <div id="eq" hidden><svg id="sv" role="group" aria-label="Equalizer bands"></svg><p id="note" aria-live="polite"></p>
 <div class="row"><button id="on">Equalizer on</button><button id="undo">Undo</button><button id="flat">Reset</button></div></div>
 </div></header>
-<main><div class="w"><div id="more" hidden><h2>Presets</h2><div class="row" id="ps"></div>
+<main><div class="w"><div id="more" hidden><section id="test"><h2>Can you hear it working?</h2><p id="tt">Play a song you know, then start the test. The sound switches between very dull and very thin, so a working equalizer is obvious.</p>
+<div class="row"><button id="go">Start sound test</button><button id="yes" hidden>Yes, I heard it</button><button id="no" hidden>No difference</button></div></section>
+<div id="ctl"><h2>Presets</h2><div class="row" id="ps"></div>
+<div class="row" style="margin-top:12px"><button id="str">Strong presets</button></div><p class="dim" style="margin-top:8px">Strong presets can play quieter overall. Turn the volume up a little if you need to.</p>
 <h2>My presets</h2><div class="row" id="mine" style="margin-bottom:12px"></div>
 <div class="row"><input id="pn" maxlength="30" placeholder="Preset name" aria-label="Preset name"><button id="save">Save current</button></div>
-<div id="fac" hidden><h2>Built into the headphones</h2><div class="row" id="fp"></div></div></div>
+<div id="fac" hidden><h2>Built into the headphones</h2><div class="row" id="fp"></div></div></div></div>
 <h2>Something not working?</h2><p class="dim">The report lists what the headphones answered, including their name.</p>
 <div class="row"><button id="rep">Copy report</button><button id="leave" hidden>Disconnect controls</button></div><textarea id="out" readonly hidden aria-label="Report"></textarea></div></main>
 <script>{
@@ -40,7 +43,7 @@ const $=i=>document.getElementById(i),U=n=>`0000110${n}-d102-11e1-9b23-00025b00a
 const P={Flat:[0,0,0,0,0,0,0,0,0,0],Warm:[2,3,2.5,1.5,0,-.5,-1,-1.5,-1,-1],Bass:[6,5.5,4,1.5,0,0,0,0,.5,1],Vocal:[-3,-2,-1,0,1.5,3,3.5,2.5,0,-1],Podcast:[-8,-5,-1,1,1,2.5,3.5,2,-1,-4],Bright:[0,0,0,-1,-1,0,1.5,3,4,4],Lively:[4,3.5,1.5,-1,-2,-1,1,2.5,3.5,4],Night:[-6,-4,-2,0,1,1.5,1,0,-2,-3]};
 const log=[],hex=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join(' '),say=t=>log.push(t)>400&&log.shift(),sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const clamp=v=>Math.max(-12,Math.min(12,v)),half=v=>Math.round(clamp(v)*2)/2;
-let mine={};try{mine=JSON.parse(localStorage.heq||'{}')}catch{}
+let mine={},strong=true,way=1;try{mine=JSON.parse(localStorage.heq||'{}');strong=localStorage.heqStrong!=='0';way=+localStorage.heqWay||1}catch{}
 let dev,cmd,pend,demo=false,bands=[],sel=0,fac=[],sent=[],hist=[],queued=null,busy=false,run=0;
 
 // Qualcomm GAIA v3 message: vendor 001D, then feature (7 bits) | kind (2) | id (7), then data. Kind 2 is an answer, 3 a refusal.
@@ -61,7 +64,7 @@ async function load(name){
   bands=Array.from({length:n},(_,i)=>{const o=2+i*7,g=d[o+5]<<8|d[o+6];return{f:d[o]<<8|d[o+1],g:(g>32767?g-65536:g)/60}});
   sel=(await ask(5,2))[0]??0}catch(e){if(e instanceof Refused&&e.code<2)throw Error("These headphones connected, but their software doesn't offer an adjustable equalizer. Ask the factory to turn on the user EQ (Music Processing).");throw e}
  const p=await ask(5,1).catch(()=>[0]);fac=[...p.slice(1,1+p[0])].filter(x=>x&&x!==63);
- live=sel;failed=false;sent=bands.map(b=>b.g);hist=[];$('title').textContent=name;$('start').hidden=true;for(const i of['eq','more','leave'])$(i).hidden=false;$('fac').hidden=!fac.length;
+ live=sel;failed=false;sent=bands.map(b=>b.g);hist=[];show('go');$('title').textContent=name;$('start').hidden=true;for(const i of['eq','more','leave'])$(i).hidden=false;$('fac').hidden=!fac.length;
  note(demo?"Demo only. This doesn't change any sound.":'Drag a point up to boost, down to cut.');draw()}
 function stop(text){run++;const d=dev;dev=cmd=null;queued=null;demo=false;pend?.no(Error('The headphones disconnected.'));try{d?.gatt?.disconnect()}catch{}
  $('title').textContent='Headphone EQ';$('start').hidden=false;for(const i of['eq','more','leave'])$(i).hidden=true;$('msg').textContent=text;$('find').disabled=false}
@@ -88,14 +91,28 @@ const note=t=>$('note').textContent=t;
 async function send(c){queued=c;if(busy)return;busy=true;const me=run;
  while(queued&&me===run){const c=queued;queued=null;
   try{if(c.preset!==undefined){await ask(5,3,[c.preset]);live=c.preset}
-   else{if(live!==63){await ask(5,3,[63]);live=63;sent=[]}
-    for(let i=0;i<c.length;i++)if(sent[i]!==c[i]){sent[i]=null;const v=Math.round(c[i]*60)&65535;await ask(5,6,[i,i,v>>8,v&255]);sent[i]=c[i]}}
-   if(failed){failed=false;note('Sent to the headphones.')}}
+   else await write(c);
+   if(failed){failed=false;note('Sent to the headphones.')}
+   if(!queued&&me===run&&!demo&&c.preset===undefined){const d=await ask(5,5,[0,c.length-1]).catch(()=>null);
+    if(d&&!queued&&me===run){const same=c.every((v,i)=>{const o=7+i*7,g=d[o]<<8|d[o+1];return Math.abs((g>32767?g-65536:g)/60-v)<.1});say(same?'  kept':'  NOT kept');note(same?'The headphones saved this sound.':'The headphones answered, but kept a different sound. Run the sound test below.')}}}
   catch(e){if(me===run){failed=true;note(e.message);if(!queued){sel=live;draw()}}}}
  busy=false}
 let live=0,failed=false;
+// Way 1 changes bands one by one. Way 2 sends them together and restarts the equalizer, for headphones that only apply changes then.
+async function write(c){const two=v=>{v=Math.round(v*60)&65535;return[v>>8,v&255]};
+ if(way===2){sent=[];await ask(5,6,[0,c.length-1,...c.flatMap(two)]);await ask(5,3,[0]);live=0;await ask(5,3,[63]);live=63;sent=[...c];return}
+ if(live!==63){await ask(5,3,[63]);live=63;sent=[]}
+ for(let i=0;i<c.length;i++)if(sent[i]!==c[i]){sent[i]=null;await ask(5,6,[i,i,...two(c[i])]);sent[i]=c[i]}}
+const show=(...on)=>{for(const i of['go','yes','no'])$(i).hidden=!on.includes(i)};
+async function test(){if(busy)return;busy=true;const me=run,was=sel;show();$('eq').inert=$('ctl').inert=true;$('ctl').hidden=true;say('Sound test, way '+way);
+ try{for(let i=0;i<6;i++){const dull=i%2===0;await write(bands.map(b=>(b.f>=500)===dull?-12:0));if(me!==run)return;$('tt').textContent=`Now ${dull?'dull: no treble or voices':'thin: no bass'} (${i+1} of 6)`;await sleep(window.testStep||2500);if(me!==run)return}
+  await write(gains());if(was!==63){await ask(5,3,[was]);live=was}
+  $('tt').textContent='Did the sound clearly switch between dull and thin?';show('yes','no')}
+ catch(e){if(me===run){$('tt').textContent=e.message;show('go')}}
+ finally{busy=false;$('eq').inert=$('ctl').inert=false;$('ctl').hidden=false;if(me===run&&queued)send(queued)}}
 const gains=()=>bands.map(b=>b.g),keep=()=>{const g=gains();if(JSON.stringify(hist.at(-1))!==JSON.stringify(g))hist.push(g);if(hist.length>50)hist.shift()};
 function put(g){g.forEach((v,i)=>{if(bands[i])bands[i].g=v});sel=63;send(gains());draw()}
+const shape=a=>{if(!strong)return a;const m=Math.max(0,Math.max(...a)*2-6);return a.map(v=>half(v*2-m))};
 const fit=p=>{const f=p.f||F,g=p.g||p;return bands.map(b=>{const j=f.findIndex(x=>x>=b.f);if(j<0)return g.at(-1);if(!j||f[j]===b.f)return g[j];const t=Math.log2(b.f/f[j-1])/Math.log2(f[j]/f[j-1]);return half(g[j-1]*(1-t)+g[j]*t)})};
 const lab=f=>f<1000?f+'':+(f/1000).toFixed(1)+'k',sg=v=>(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(1),sv=$('sv');let W=0,drag=null;
 const H=300,Y=g=>16+(H-60)*(12-g)/24,X=i=>W*(i+.5)/bands.length;
@@ -105,13 +122,17 @@ function draw(){W=sv.clientWidth;if(!W||!bands.length)return;const n=bands.lengt
  $('ln').setAttribute('d',bands.map((b,i)=>{const x=X(i),y=Y(b.g);if(!i)return`M${x} ${y}`;const a=X(i-1),m=(a+x)/2;return`C${m} ${Y(bands[i-1].g)} ${m} ${y} ${x} ${y}`}).join(''));
  sv.querySelectorAll('.h').forEach((h,i)=>{const b=bands[i],c=W/n;h.setAttribute('transform',`translate(${X(i)} ${Y(b.g)})`);h.firstChild.setAttribute('width',c);h.firstChild.setAttribute('x',-c/2);h.setAttribute('aria-label',b.f+' hertz');h.setAttribute('aria-valuenow',b.g);h.setAttribute('aria-valuetext',sg(b.g)+' dB')});
  sv.style.opacity=sel===63?1:.5;$('on').setAttribute('aria-pressed',sel!==0);$('on').textContent=sel?'Equalizer on':'Equalizer off';$('undo').disabled=!hist.length;
- chips($('ps'),P);chips($('mine'),mine,true);$('fp').replaceChildren(...fac.map((id,i)=>btn('Preset '+(i+1),sel===id,()=>pick(id))))}
+ $('str').setAttribute('aria-pressed',strong);chips($('ps'),Object.fromEntries(Object.entries(P).map(([k,a])=>[k,shape(a)])));chips($('mine'),mine,true);$('fp').replaceChildren(...fac.map((id,i)=>btn('Preset '+(i+1),sel===id,()=>pick(id))))}
 const btn=(t,on,f)=>{const b=document.createElement('button');b.textContent=t;b.setAttribute('aria-pressed',on);b.onclick=f;return b};
 const pick=id=>{sel=id;send({preset:id});draw()},store=()=>{try{localStorage.heq=JSON.stringify(mine)}catch{}};
 function chips(el,o,del){el.replaceChildren(...Object.keys(o).flatMap(k=>{const g=fit(o[k]),a=btn(k,sel===63&&g.every((v,i)=>v===bands[i].g),()=>{keep();put(g)});if(!del)return[a];const x=document.createElement('button');x.textContent='Delete '+k;x.onclick=()=>{delete mine[k];store();draw()};return[a,x]}))}
 function setB(i,v){v=half(v);if(v===bands[i].g&&sel===63)return;const g=gains();g[i]=v;if(!demo&&!failed)note(`${lab(bands[i].f)} Hz: ${sg(v)} dB`);put(g)}
 function wire(h,i){h.onpointerdown=e=>{keep();drag={y:e.clientY,g:bands[i].g};h.setPointerCapture(e.pointerId)};h.onpointermove=e=>{if(drag)setB(i,drag.g-(e.clientY-drag.y)*24/(H-60))};h.onpointerup=h.onpointercancel=()=>drag=null;
  h.onkeydown=e=>{const d={ArrowUp:.5,ArrowRight:.5,ArrowDown:-.5,ArrowLeft:-.5}[e.key];if(d){e.preventDefault();keep();setB(i,bands[i].g+d)}}}
+$('go').onclick=()=>test();
+$('yes').onclick=()=>{say('Heard it, way '+way);try{localStorage.heqWay=way}catch{}$('tt').textContent='The equalizer works. Try a strong preset, then switch the equalizer off and on to compare.';show('go')};
+$('no').onclick=()=>{say('Not heard, way '+way);if(way===1){way=2;$('tt').textContent="Let's try a second way of sending it. Keep the music playing.";show('go')}else{way=1;$('tt').textContent="The headphones accept the settings but don't use them. That needs a change by the factory. Copy the report below and send it to them.";show('go')}};
+$('str').onclick=()=>{const k=Object.keys(P).find(k=>sel===63&&fit(shape(P[k])).every((v,i)=>v===bands[i].g));strong=!strong;try{localStorage.heqStrong=strong?1:0}catch{}if(k&&k!=='Flat'){keep();put(fit(shape(P[k])))}else draw()};
 $('on').onclick=()=>sel?pick(0):put(gains());$('undo').onclick=()=>{const g=hist.pop();if(g)put(g)};$('flat').onclick=()=>{keep();put(bands.map(()=>0))};
 $('save').onclick=()=>{const n=$('pn').value.trim();if(!n)return $('pn').focus();mine[n]={f:bands.map(b=>b.f),g:gains()};$('pn').value='';store();draw()};
 $('leave').onclick=()=>stop('Controls disconnected. Your headphones keep playing.');
